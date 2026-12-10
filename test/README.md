@@ -1,47 +1,39 @@
-# Sample testbench for a Tiny Tapeout project
+# Testbench
 
-This is a sample testbench for a Tiny Tapeout project. It uses [cocotb](https://docs.cocotb.org/en/stable/) to drive the DUT and check the outputs.
-See below to get started or for more information, check the [website](https://tinytapeout.com/hdl/testing/).
+cocotb tests for the NoC. Python plays the off-chip side of both links, using the same 4-phase handshake as the real board, with random delays on every step.
 
-## Setting up
-
-1. Edit [Makefile](Makefile) and modify `PROJECT_SOURCES` to point to your Verilog files.
-2. Edit [tb.v](tb.v) and replace `tt_um_example` with your module name.
+| Test | Checks |
+|---|---|
+| `test_pins` | output enables and idle levels after reset |
+| `test_echo_every_node` | both links ping every node and get the right reply |
+| `test_scratchpad` | write, then read back, node 0's scratchpad |
+| `test_ext_to_ext` | links A and B send to each other at the same time |
+| `test_stress` | random traffic from both links at once; nothing lost, duplicated or reordered per source |
 
 ## How to run
 
-To run the RTL simulation:
+RTL simulation with the taped-out configuration:
 
 ```sh
 make -B
 ```
 
-To run gatelevel simulation, first harden your project and copy `../runs/wokwi/results/final/verilog/gl/{your_module_name}.v` to `gate_level_netlist.v`.
+Any other mesh configuration:
 
-Then run:
+```sh
+make -B MESH_X=2 MESH_Y=2 ADDR_W=3 FIFO_DEPTH=2 SPAD0_DEPTH=8 NODE_SPAD=0
+```
+
+`ADDR_W` must satisfy `MESH_X * MESH_Y + 2 <= 2**ADDR_W`.
+
+Gate-level simulation (run by the GDS action; locally, copy the hardened netlist to `gate_level_netlist.v` first):
 
 ```sh
 make -B GATES=yes
 ```
 
-If you wish to save the waveform in VCD format instead of FST format, edit tb.v to use `$dumpfile("tb.vcd");` and then run:
+The defaults at the top of the `Makefile` must match the parameter defaults in `src/project.v`.
 
-```sh
-make -B FST=
-```
+## Waveforms
 
-This will generate `tb.vcd` instead of `tb.fst`.
-
-## How to view the waveform file
-
-Using GTKWave
-
-```sh
-gtkwave tb.fst tb.gtkw
-```
-
-Using Surfer
-
-```sh
-surfer tb.fst
-```
+The tests write `tb.fst`. Open it with GTKWave (`gtkwave tb.fst tb.gtkw`) or Surfer.

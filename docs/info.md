@@ -1,54 +1,71 @@
 ## How it works
 
-A parameterised mesh network-on-chip. `MESH_X` x `MESH_Y` routers are laid out in a grid, each with one small on-chip node, and two off-chip links connect it to the outside world (an FPGA, a microcontroller, or another chip).
+A small parameterised mesh network-on-chip. This build is a 3x1 mesh: three XY-routed routers in a row, each with one on-chip node, and an off-chip 4-bit link at each end.
 
 ```
-EXT_A --[R0]--[R1]--[R2]-- EXT_B      (default 3x1)
+EXT_A --[R0]--[R1]--[R2]-- EXT_B
          |     |     |
         N0    N1    N2
 ```
 
-### Packets
+R1 is a pure transit hop: traffic between EXT_A and N2 or EXT_B passes through it, and traffic from both links competes for its outputs.
 
-Every packet is a single flit:
+### Addresses
+
+| Address | Endpoint |
+|---|---|
+| 0 | node 0 (4-byte scratchpad + echo) |
+| 1 | node 1 (echo) |
+| 2 | node 2 (echo) |
+| 3 | EXT_A (link A, on R0) |
+| 4 | EXT_B (link B, on R2) |
+
+### Flits
+
+Every packet is one 16-bit flit:
 
 | Bits | Field |
 |---|---|
-| top `ADDR_W` | destination |
-| next `ADDR_W` | source |
+| 15:13 | destination address |
+| 12:10 | source address |
 | 9:8 | op |
 | 7:0 | data |
 
-With the default `ADDR_W = 3` a flit is 16 bits. Addresses `0 .. N-1` are the on-chip nodes (node id = `y * MESH_X + x`), `N` is EXT_A and `N+1` is EXT_B.
-
-Routers use XY routing (first along x, then along y), which cannot deadlock on a mesh. Each router input has a small FIFO, and each output has a round-robin arbiter.
-
-### On-chip nodes
-
-| op | Name | Effect |
+| op | Name | What a node does |
 |---|---|---|
 | 0 | SET_ADDR | scratchpad pointer = data |
-| 1 | WRITE | mem[ptr] = data, ptr++ |
-| 2 | READ | reply to source with mem[ptr], ptr++ |
-| 3 | ECHO | reply to source with the same data |
+| 1 | WRITE | mem[ptr] = data, then ptr++ |
+| 2 | READ | replies to the source with mem[ptr], then ptr++ |
+| 3 | ECHO | replies to the source with the same data |
 
-Node 0 has a `SPAD0_DEPTH`-byte scratchpad (4 by default). The other nodes have `NODE_SPAD` bytes each (0 by default, which makes them echo-only).
+Replies carry the node's own address as the source and the same op. A flit addressed to EXT_A or EXT_B is delivered to that link unchanged, whatever its op.
+
+Routers have a 1-flit buffer on each mesh input and a round-robin arbiter on each output. XY routing on a mesh cannot deadlock.
 
 ### Off-chip links
 
-Each link carries 4 bits in each direction. A flit is sent as 4 nibbles, most significant first, and every nibble uses a 4-phase handshake:
+Each link carries 4 bits each way. A flit is sent as 4 nibbles, bits 15:12 first. Every nibble uses a 4-phase handshake:
 
-1. The sender puts the nibble on the data pins, then raises req.
-2. The receiver latches the data and raises ack.
+1. The sender puts the nibble on its data pins, then raises req.
+2. The receiver latches the nibble and raises ack.
 3. The sender drops req.
 4. The receiver drops ack.
 
-req and ack are synchronised on both sides, so the other end can run on any clock or be bit-banged in software. Both ends restart at nibble 0 after reset.
+The chip synchronises req and ack with two flip-flops, so the other side can use any clock or be bit-banged in software. Both sides restart at nibble 0 after reset. A flit takes about 40 chip clock cycles to cross a link, plus whatever time the other side takes.
+
+| Link | Into chip | Out of chip |
+|---|---|---|
+| A | data `ui[3:0]`, req `ui[4]`, chip acks on `uo[4]` | data `uo[3:0]`, req `uo[5]`, you ack on `ui[5]` |
+| B | data `uio[3:0]`, req `ui[6]`, chip acks on `uo[6]` | data `uio[7:4]`, req `uo[7]`, you ack on `ui[7]` |
 
 ## How to test
 
-From the RP2350, bit-bang link A with the protocol above and send `ECHO` to each node. Each node should reply with its own address as the source. Then write and read back node 0's scratchpad. To check the path through the whole mesh, send a flit addressed to EXT_B from link A and watch it come out on link B.
+Use the RP2350 on the devboard to bit-bang link A (and link B for the last check). After reset:
+
+1. **Echo:** send `0x2F5A` (to node 1, from EXT_A, ECHO, data `0x5A`) on link A. Link A should return `0x675A` (to EXT_A, from node 1, ECHO, `0x5A`). Repeat for nodes 0 and 2.
+2. **Scratchpad:** send `0x0C00` (SET_ADDR 0), then `0x0D11` (WRITE `0x11`), then `0x0C00` again, then `0x0E00` (READ). Link A should return `0x6211`.
+3. **Through the mesh:** send `0x8C42` (to EXT_B, from EXT_A) on link A. It should come out unchanged on link B, after passing through all three routers.
 
 ## External hardware
 
-None required; the devboard's RP2350 can drive both links. To build a real network, connect an FPGA (or the FPGA that hosts the SAP-2 CPU's memory) to either link.
+None required: the devboard's RP2350 can drive both links. To build a bigger network, connect an FPGA, or another chip using the same link protocol, to either link.

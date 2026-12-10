@@ -40,3 +40,37 @@ The GitHub action will automatically build the ASIC files using [LibreLane](http
   - Mastodon [#tinytapeout](https://chaos.social/tags/tinytapeout) [@matthewvenn](https://chaos.social/@matthewvenn)
   - X (formerly Twitter) [#tinytapeout](https://twitter.com/hashtag/tinytapeout) [@tinytapeout](https://twitter.com/tinytapeout)
   - Bluesky [@tinytapeout.com](https://bsky.app/profile/tinytapeout.com)
+
+# Parameterised mesh NoC for Tiny Tapeout (GF180)
+ 
+An XY-routed mesh network-on-chip in one 1x1 Tiny Tapeout tile on GF180MCU, with two 4-bit off-chip links (4-phase req/ack handshake) and an on-chip node per router.
+ 
+- [Project documentation: how it works and how to test it](docs/info.md)
+- [Testbench and parameter sweeps](test/README.md)
+ 
+## Build configuration
+ 
+The mesh is set by parameters in `src/project.v`. The taped-out build is:
+ 
+| Parameter | Value | Meaning |
+|---|---|---|
+| `MESH_X` x `MESH_Y` | 3 x 1 | three routers in a row |
+| `ADDR_W` | 3 | 16-bit flits; up to 6 routers |
+| `FIFO_DEPTH` | 1 | 1-flit buffer per router input |
+| `SPAD0_DEPTH` | 4 | bytes of scratchpad at node 0 |
+| `NODE_SPAD` | 0 | other nodes are echo-only |
+ 
+This hardened at about 71% utilisation of the tile. A 2x2 mesh does not fit in a GF180 1x1 tile.
+ 
+The defaults in `test/Makefile` must match `src/project.v`, because the gate-level test runs on a netlist built from the `project.v` defaults.
+ 
+## Source files
+ 
+| File | Contents |
+|---|---|
+| `src/project.v` | top level (`tt_um_khkhiu_noc`): pins, links, mesh, nodes |
+| `src/noc_mesh.v` | builds the `MESH_X` x `MESH_Y` grid and wires neighbours together |
+| `src/noc_router.v` | 5-port XY router with round-robin output arbiters |
+| `src/noc_fifo.v` | router input buffer |
+| `src/noc_node.v` | on-chip endpoint: scratchpad and echo |
+| `src/noc_link.v` | off-chip link receiver and transmitter (4-phase, nibble-serial) |
