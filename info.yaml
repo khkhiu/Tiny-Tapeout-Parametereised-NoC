@@ -1,54 +1,56 @@
-
 # Tiny Tapeout project information
+# Copy the project/pinout sections into the info.yaml of your shuttle's template
+# if its yaml_version differs.
 project:
-  title:        "SAP 8-bit CPU"      # Project title
-  author:       "Kim Hong"      # Your name
-  discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "SAP style 8-bit accumulator CPU, with the RP2040 on the demo board acts as its memory"      # One line description of what your project does
-  language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
-  clock_hz:     0      # Clock frequency in Hz (or 0 if not applicable)
+  title:        "Parameterised mesh NoC"
+  author:       "Kim Hong"
+  discord:      ""
+  description:  "Parameterised XY-routed mesh network-on-chip with two 4-bit off-chip links (4-phase handshake) and on-chip scratchpad/echo nodes"
+  language:     "Verilog"
+  clock_hz:     10000000
 
-  # How many tiles your design occupies? A single tile is about 167x108 uM.
-  tiles: "1x1"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2 or 8x2
+  tiles: "1x1"
 
-  # Your top module name must start with "tt_um_". Make it unique by including your github username:
-  top_module:  "tt_um_khkhiu_sap_cpu"
-  
-  # List your project's source files here. Source files must be in ./src and you must list each source file separately, one per line:
+  top_module:  "tt_um_khkhiu_noc"
+
   source_files:
     - "project.v"
+    - "noc_mesh.v"
+    - "noc_router.v"
+    - "noc_fifo.v"
+    - "noc_node.v"
+    - "noc_link.v"
 
-# The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 pinout:
   # Inputs
-  ui[0]: "IN port bit 0"
-  ui[1]: "IN port bit 1"
-  ui[2]: "IN port bit 2"
-  ui[3]: "IN port bit 3"
-  ui[4]: "IN port bit 4"
-  ui[5]: "IN port bit 5"
-  ui[6]: "IN port bit 6"
-  ui[7]: "IN port bit 7"
+  ui[0]: "link A data in 0"
+  ui[1]: "link A data in 1"
+  ui[2]: "link A data in 2"
+  ui[3]: "link A data in 3"
+  ui[4]: "link A req in"
+  ui[5]: "link A ack in (for chip's output)"
+  ui[6]: "link B req in"
+  ui[7]: "link B ack in (for chip's output)"
 
   # Outputs
-  uo[0]: "addr 0"
-  uo[1]: "addr 1"
-  uo[2]: "addr 2"
-  uo[3]: "addr 3"
-  uo[4]: "mem_we (STA)"
-  uo[5]: "out_stb (OUT)"
-  uo[6]: "fetch"
-  uo[7]: "halted"
+  uo[0]: "link A data out 0"
+  uo[1]: "link A data out 1"
+  uo[2]: "link A data out 2"
+  uo[3]: "link A data out 3"
+  uo[4]: "link A ack out (for incoming data)"
+  uo[5]: "link A req out"
+  uo[6]: "link B ack out (for incoming data)"
+  uo[7]: "link B req out"
 
   # Bidirectional pins
-  uio[0]: "data 0"
-  uio[1]: "data 1"
-  uio[2]: "data 2"
-  uio[3]: "data 3"
-  uio[4]: "data 4"
-  uio[5]: "data 5"
-  uio[6]: "data 6"
-  uio[7]: "data 7"
+  uio[0]: "link B data in 0"
+  uio[1]: "link B data in 1"
+  uio[2]: "link B data in 2"
+  uio[3]: "link B data in 3"
+  uio[4]: "link B data out 0"
+  uio[5]: "link B data out 1"
+  uio[6]: "link B data out 2"
+  uio[7]: "link B data out 3"
 
 # Do not change!
 yaml_version: 6

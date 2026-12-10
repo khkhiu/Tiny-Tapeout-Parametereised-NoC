@@ -1,57 +1,58 @@
-<!---
-
-This file is used to generate your project datasheet. Please fill in the information below and delete any unused
-sections.
-
-You can also include images in this folder and reference them in the markdown. Each image must be less than
-512 kb in size, and the combined size of all images must be less than 1 MB.
--->
-
 ## How it works
 
-An 8-bit accumulator CPU in the style of the SAP-1 ("Simple As Possible") computer, made popular by Ben Eater's breadboard computer. The CPU is on the chip. The 16 bytes of memory are on the demo board, where the RP2040 plays the memory.
+A parameterised mesh network-on-chip. `MESH_X` x `MESH_Y` routers are laid out in a grid, each with one small on-chip node, and two off-chip links connect it to the outside world (an FPGA, a microcontroller, or another chip).
 
-Registers use an 8-bit accumulator `A`, a 4-bit program counter, an 8-bit instruction register, and carry (`C`) and zero (`Z`) flags. Each instruction is one byte, a 4-bit opcode followed by a 4-bit operand (an address or an immediate value).
+```
+ EXT_A
+   |
+  [R0]--[R1]       (default 2x2)
+   |      |
+  [R2]--[R3]
+          |
+        EXT_B
+```
 
-| Opcode | Mnemonic | Operation | Cycles |
-|---|---|---|---|
-| `0x0-` | `NOP` | – | 2 |
-| `0x1a` | `LDA a` | A ← mem[a] | 2 |
-| `0x2a` | `ADD a` | A ← A + mem[a]; sets C, Z | 2 |
-| `0x3a` | `SUB a` | A ← A − mem[a]; sets C (1 = no borrow), Z | 2 |
-| `0x4a` | `STA a` | mem[a] ← A | 3 |
-| `0x5n` | `LDI n` | A ← n | 2 |
-| `0x6a` | `JMP a` | PC ← a | 2 |
-| `0x7a` | `JC a` | if C: PC ← a | 2 |
-| `0x8a` | `JZ a` | if Z: PC ← a | 2 |
-| `0xD-` | `IN` | A ← ui_in | 2 |
-| `0xE-` | `OUT` | put A on the bus with the out strobe | 3 |
-| `0xF-` | `HLT` | stop until reset | 2 |
+### Packets
 
-### Memory bus
+Every packet is a single flit:
 
-- `uo[3:0]` is the address: the PC during a fetch, the operand otherwise. `uo[6]` is high during a fetch.
-- When `uo[4]` (STA) and `uo[5]` (OUT) are both low, the memory must drive `uio[7:0]` with `mem[addr]`.
-- When either strobe goes high, the memory must release `uio`. On the following cycle the chip drives `A` onto `uio` (`uio_oe = 0xFF`). The memory stores it (STA) or treats it as output (OUT). Because of that one-cycle gap, the chip and the memory never drive the bus at the same time.
-- `uo[7]` goes high when the CPU executes `HLT`.
+| Bits | Field |
+|---|---|
+| top `ADDR_W` | destination |
+| next `ADDR_W` | source |
+| 9:8 | op |
+| 7:0 | data |
+
+With the default `ADDR_W = 3` a flit is 16 bits. Addresses `0 .. N-1` are the on-chip nodes (node id = `y * MESH_X + x`), `N` is EXT_A and `N+1` is EXT_B.
+
+Routers use XY routing (first along x, then along y), which cannot deadlock on a mesh. Each router input has a small FIFO, and each output has a round-robin arbiter.
+
+### On-chip nodes
+
+| op | Name | Effect |
+|---|---|---|
+| 0 | SET_ADDR | scratchpad pointer = data |
+| 1 | WRITE | mem[ptr] = data, ptr++ |
+| 2 | READ | reply to source with mem[ptr], ptr++ |
+| 3 | ECHO | reply to source with the same data |
+
+Node 0 has a `SPAD0_DEPTH`-byte scratchpad. The other nodes have `NODE_SPAD` bytes each (0 by default, which makes them echo-only).
+
+### Off-chip links
+
+Each link carries 4 bits in each direction. A flit is sent as 4 nibbles, most significant first, and every nibble uses a 4-phase handshake:
+
+1. The sender puts the nibble on the data pins, then raises req.
+2. The receiver latches the data and raises ack.
+3. The sender drops req.
+4. The receiver drops ack.
+
+req and ack are synchronised on both sides, so the other end can run on any clock or be bit-banged in software. Both ends restart at nibble 0 after reset.
 
 ## How to test
 
-Use the RP2040 on the demo board as the memory and the clock. Load a 16-byte program into a Python list, then step the project clock in a loop:
-
-1. Read `uo_out`. Take `addr = uo & 0xF`, `we = uo>>4 & 1`, `out = uo>>5 & 1`.
-2. If `we` and `out` are both 0, drive `uio` with `mem[addr]`. Otherwise stop driving `uio`.
-3. If the chip is driving `uio` (the cycle after a strobe rises): on `we`, store `uio` into `mem[addr]`; on `out`, print it.
-4. Pulse the clock once. Stop when `uo[7]` (halted) is high.
-
-Fibonacci program (prints 0 1 1 2 3 5 … 233, then starts again):
-
-```
-50 4E E0 51 4F E0 2E 70 4E E0 2F 70 4F 65 00 00
-```
-
-Set the DIP switches and run `IN` / `OUT` to read them.
+From the RP2350, bit-bang link A with the protocol above and send `ECHO` to each node. Each node should reply with its own address as the source. Then write and read back node 0's scratchpad. To check the path through the whole mesh, send a flit addressed to EXT_B from link A and watch it come out on link B.
 
 ## External hardware
 
-None beyond the demo board. The RP2040 provides the memory and the clock.
+None required; the devboard's RP2350 can drive both links. To build a real network, connect an FPGA (or the FPGA that hosts the SAP-2 CPU's memory) to either link.

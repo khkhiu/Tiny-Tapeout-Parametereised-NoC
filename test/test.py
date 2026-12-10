@@ -1,144 +1,267 @@
 # SPDX-License-Identifier: Apache-2.0
-# SAP style 8-bit CPU with external memory.
-# A Python memory model stands in for the RP2040. Black-box only (pins, no
-# internal signals) so the same tests run at gate level.
+# Tests for the parameterised mesh NoC.
+#
+# The two off-chip links are driven from Python with the same 4-phase
+# req/ack protocol the FPGA / RP2350 will use, with random delays on every
+# step so clock-domain timing is exercised.
+
+import os
+import random
+from collections import defaultdict
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
+from cocotb.queue import Queue
+from cocotb.triggers import ClockCycles, RisingEdge
 
-NOP, LDA, ADD, SUB, STA, LDI, JMP, JC, JZ, IN, OUT, HLT = (
-    0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8, 0xD, 0xE, 0xF)
+MESH_X = int(os.environ.get("MESH_X", 2))
+MESH_Y = int(os.environ.get("MESH_Y", 2))
+SPAD0_DEPTH = int(os.environ.get("SPAD0_DEPTH", 8))
+NODE_SPAD = int(os.environ.get("NODE_SPAD", 0))
+ADDR_W = int(os.environ.get("ADDR_W", 3))
+NN = MESH_X * MESH_Y
+EXT_A = NN
+EXT_B = NN + 1
+NIB = (2 * ADDR_W + 10 + 3) // 4
 
-
-def ins(op, arg=0):
-    return (op << 4) | (arg & 0xF)
-
-
-FIB_PROGRAM = [
-    ins(LDI, 0), ins(STA, 14), ins(OUT), ins(LDI, 1), ins(STA, 15), ins(OUT),
-    ins(ADD, 14), ins(JC, 0), ins(STA, 14), ins(OUT), ins(ADD, 15), ins(JC, 0),
-    ins(STA, 15), ins(JMP, 5), 0x00, 0x00,
-]
-FIB_SEQUENCE = [0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233]
+OP_SET, OP_WR, OP_RD, OP_ECHO = 0, 1, 2, 3
 
 
-class Memory:
-    """What the RP2040 does: serve reads, capture writes and OUT, never fight the chip."""
+def flit(dest, src, op, data):
+    return (dest << (ADDR_W + 10)) | (src << 10) | (op << 8) | (data & 0xFF)
 
-    def __init__(self, dut, program):
+
+def unflit(f):
+    return (
+        (f >> (ADDR_W + 10)) & ((1 << ADDR_W) - 1),
+        (f >> 10) & ((1 << ADDR_W) - 1),
+        (f >> 8) & 3,
+        f & 0xFF,
+    )
+
+
+def val(sig):
+    v = sig.value
+    return v.to_unsigned() if hasattr(v, "to_unsigned") else v.integer
+
+
+class Pins:
+    """Shadow copies of ui_in / uio_in so several coroutines can each own bits."""
+
+    def __init__(self, dut):
         self.dut = dut
-        self.mem = list(program) + [0] * (16 - len(program))
-        self.outputs = []
-        self.driving = False
+        self.ui = 0
+        self.uio = 0
+        dut.ui_in.value = 0
+        dut.uio_in.value = 0
 
-    async def serve(self):
-        dut = self.dut
+    def set_ui(self, bit, v):
+        self.ui = (self.ui & ~(1 << bit)) | ((v & 1) << bit)
+        self.dut.ui_in.value = self.ui
+
+    def set_ui_nib(self, lsb, v):
+        self.ui = (self.ui & ~(0xF << lsb)) | ((v & 0xF) << lsb)
+        self.dut.ui_in.value = self.ui
+
+    def set_uio_nib(self, lsb, v):
+        self.uio = (self.uio & ~(0xF << lsb)) | ((v & 0xF) << lsb)
+        self.dut.uio_in.value = self.uio
+
+
+class Link:
+    """Off-chip side of one link (what the FPGA / RP2350 has to do)."""
+
+    def __init__(self, dut, pins, name, max_delay=4):
+        self.dut, self.pins, self.name = dut, pins, name
+        self.max_delay = max_delay
+        self.rx = Queue()
+        self.sent = 0
+        if name == "A":
+            self.req_bit, self.ack_bit = 4, 5      # our req into chip, our ack to chip
+            self.chip_ack_bit, self.chip_req_bit = 4, 5
+        else:
+            self.req_bit, self.ack_bit = 6, 7
+            self.chip_ack_bit, self.chip_req_bit = 6, 7
+        self.addr = EXT_A if name == "A" else EXT_B
+
+    def _set_data(self, v):
+        if self.name == "A":
+            self.pins.set_ui_nib(0, v)
+        else:
+            self.pins.set_uio_nib(0, v)
+
+    def _chip_data(self):
+        if self.name == "A":
+            return val(self.dut.uo_out) & 0xF
+        return (val(self.dut.uio_out) >> 4) & 0xF
+
+    def _bit(self, sig, b):
+        return (val(sig) >> b) & 1
+
+    async def _delay(self):
+        n = random.randint(0, self.max_delay)
+        if n:
+            await ClockCycles(self.dut.clk, n)
+
+    async def send(self, f):
+        for i in reversed(range(NIB)):
+            self._set_data((f >> (4 * i)) & 0xF)
+            await RisingEdge(self.dut.clk)           # data before req
+            await self._delay()
+            self.pins.set_ui(self.req_bit, 1)
+            while not self._bit(self.dut.uo_out, self.chip_ack_bit):
+                await RisingEdge(self.dut.clk)
+            await self._delay()
+            self.pins.set_ui(self.req_bit, 0)
+            while self._bit(self.dut.uo_out, self.chip_ack_bit):
+                await RisingEdge(self.dut.clk)
+        self.sent += 1
+
+    async def receiver(self):
+        acc, n = 0, 0
         while True:
-            await FallingEdge(dut.clk)
-            uo = int(dut.uo_out.value)
-            addr, we, out_stb = uo & 0xF, (uo >> 4) & 1, (uo >> 5) & 1
-            oe = int(dut.uio_oe.value)
-            assert oe in (0x00, 0xFF), f"partial uio_oe {oe:#x}"
-            assert not (oe and self.driving), "bus contention: chip and memory both driving uio"
+            while not self._bit(self.dut.uo_out, self.chip_req_bit):
+                await RisingEdge(self.dut.clk)
+            acc = (acc << 4) | self._chip_data()
+            await self._delay()
+            self.pins.set_ui(self.ack_bit, 1)
+            while self._bit(self.dut.uo_out, self.chip_req_bit):
+                await RisingEdge(self.dut.clk)
+            await self._delay()
+            self.pins.set_ui(self.ack_bit, 0)
+            n += 1
+            if n == NIB:
+                await self.rx.put(acc)
+                acc, n = 0, 0
 
-            if oe:  # chip is driving the bus this cycle
-                data = int(dut.uio_out.value)
-                if we:
-                    self.mem[addr] = data
-                if out_stb:
-                    self.outputs.append(data)
-
-            self.driving = not (we or out_stb)
-            if self.driving:
-                dut.uio_in.value = self.mem[addr]
-
-
-def status(dut):
-    uo = int(dut.uo_out.value)
-    return {"halted": (uo >> 7) & 1, "fetch": (uo >> 6) & 1}
+    async def expect(self, timeout=20000):
+        for _ in range(timeout):
+            if not self.rx.empty():
+                return self.rx.get_nowait()
+            await RisingEdge(self.dut.clk)
+        raise AssertionError(f"link {self.name}: timed out waiting for a flit")
 
 
-async def start(dut, program, ui=0):
-    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
-    mem = Memory(dut, program)
+async def setup(dut, max_delay=4):
+    try:
+        clock = Clock(dut.clk, 10, unit="us")
+    except TypeError:
+        clock = Clock(dut.clk, 10, units="us")
+    cocotb.start_soon(clock.start())
+    pins = Pins(dut)
     dut.ena.value = 1
-    dut.ui_in.value = ui
-    dut.uio_in.value = 0
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 5)
-    cocotb.start_soon(mem.serve())
     dut.rst_n.value = 1
-    return mem
-
-
-async def run_until_halt(dut, limit=2000):
-    for _ in range(limit):
-        await ClockCycles(dut.clk, 1)
-        if status(dut)["halted"]:
-            return
-    raise AssertionError("CPU did not halt")
+    await ClockCycles(dut.clk, 2)
+    a = Link(dut, pins, "A", max_delay)
+    b = Link(dut, pins, "B", max_delay)
+    cocotb.start_soon(a.receiver())
+    cocotb.start_soon(b.receiver())
+    return a, b
 
 
 @cocotb.test()
-async def test_fibonacci(dut):
-    """Prints Fibonacci, wraps to 0 on overflow, keeps going."""
-    mem = await start(dut, FIB_PROGRAM)
-    await ClockCycles(dut.clk, 400)
-    expected = FIB_SEQUENCE + FIB_SEQUENCE[:5]
-    dut._log.info(f"OUT: {mem.outputs}")
-    assert mem.outputs[:len(expected)] == expected
-    assert not status(dut)["halted"]
+async def test_pins(dut):
+    """Output enables and idle levels after reset."""
+    await setup(dut)
+    assert val(dut.uio_oe) == 0xF0
+    assert val(dut.uo_out) & 0xF0 == 0, "no req/ack should be high when idle"
 
 
 @cocotb.test()
-async def test_sub_jc_hlt(dut):
-    """Count down from 10 by 3; halt when SUB borrows (C = 0)."""
-    prog = [0] * 16
-    prog[0:8] = [ins(LDA, 14), ins(OUT), ins(SUB, 15), ins(JC, 5), ins(HLT),
-                 ins(STA, 13), ins(LDA, 13), ins(JMP, 1)]
-    prog[14], prog[15] = 10, 3
-    mem = await start(dut, prog)
-    await run_until_halt(dut)
-    assert mem.outputs == [10, 7, 4, 1]
-    assert mem.mem[13] == 1, "STA did not write memory"
-    n = len(mem.outputs)
-    await ClockCycles(dut.clk, 50)
-    assert status(dut)["halted"] and len(mem.outputs) == n
+async def test_echo_every_node(dut):
+    """Both links ping every on-chip node; replies come back to the sender."""
+    a, b = await setup(dut)
+    for link in (a, b):
+        for node in range(NN):
+            d = random.randrange(256)
+            await link.send(flit(node, link.addr, OP_ECHO, d))
+            got = unflit(await link.expect())
+            assert got == (link.addr, node, OP_ECHO, d), \
+                f"link {link.name} node {node}: got {got}"
+    dut._log.info(f"echo OK on all {NN} nodes from both links")
 
 
 @cocotb.test()
-async def test_jz(dut):
-    """Count down to zero by 2 using JZ."""
-    prog = [0] * 16
-    prog[0:8] = [ins(LDA, 15), ins(OUT), ins(SUB, 14), ins(JZ, 6), ins(JMP, 1),
-                 ins(NOP), ins(OUT), ins(HLT)]
-    prog[14], prog[15] = 2, 6
-    mem = await start(dut, prog)
-    await run_until_halt(dut)
-    assert mem.outputs == [6, 4, 2, 0]
+async def test_scratchpad(dut):
+    """Write then read back node 0's scratchpad through link A."""
+    a, b = await setup(dut)
+    data = [random.randrange(256) for _ in range(SPAD0_DEPTH)]
+    await a.send(flit(0, EXT_A, OP_SET, 0))
+    for d in data:
+        await a.send(flit(0, EXT_A, OP_WR, d))
+    await a.send(flit(0, EXT_A, OP_SET, 0))
+    for d in data:
+        await a.send(flit(0, EXT_A, OP_RD, 0))
+        got = unflit(await a.expect())
+        assert got == (EXT_A, 0, OP_RD, d), f"got {got}, expected data {d}"
 
 
 @cocotb.test()
-async def test_in_port(dut):
-    """IN reads the switches on ui_in."""
-    prog = [ins(IN), ins(OUT), ins(ADD, 15), ins(OUT), ins(HLT)] + [0] * 10 + [1]
-    mem = await start(dut, prog, ui=0x41)
-    await run_until_halt(dut)
-    assert mem.outputs == [0x41, 0x42]
+async def test_ext_to_ext(dut):
+    """A and B talk straight to each other through the mesh, at the same time."""
+    a, b = await setup(dut)
+    fa = [flit(EXT_B, EXT_A, random.randrange(4), random.randrange(256)) for _ in range(6)]
+    fb = [flit(EXT_A, EXT_B, random.randrange(4), random.randrange(256)) for _ in range(6)]
+
+    async def burst(link, flits):
+        for f in flits:
+            await link.send(f)
+
+    ta = cocotb.start_soon(burst(a, fa))
+    tb = cocotb.start_soon(burst(b, fb))
+    for f in fa:
+        assert await b.expect() == f
+    for f in fb:
+        assert await a.expect() == f
+    await ta
+    await tb
 
 
 @cocotb.test()
-async def test_cycle_counts(dut):
-    """2 cycles per instruction, 3 for STA and OUT."""
-    prog = [ins(NOP), ins(NOP), ins(STA, 15), ins(OUT), ins(HLT)] + [0] * 11
-    await start(dut, prog)
-    cycles = 0
-    while True:
-        await RisingEdge(dut.clk)
-        await ReadOnly()  # sample after the flops have updated
-        cycles += 1
-        if status(dut)["halted"]:
-            break
-        assert cycles < 100
-    assert cycles == 2 + 2 + 3 + 3 + 2, f"took {cycles} cycles"
+async def test_stress(dut):
+    """Both links fire random traffic at random destinations at once.
+    Checks that nothing is lost or duplicated and that each source's
+    flits arrive in order."""
+    a, b = await setup(dut, max_delay=6)
+    random.seed(1234)
+    N = 60
+    expected = {"A": defaultdict(list), "B": defaultdict(list)}
+
+    def plan(link, other):
+        flits = []
+        for _ in range(N):
+            if random.random() < 0.3:
+                d = random.randrange(256)
+                f = flit(other.addr, link.addr, OP_SET, d)  # node ignores; ext just receives
+                expected[other.name][link.addr].append(f)
+            else:
+                node = random.randrange(NN)
+                d = random.randrange(256)
+                f = flit(node, link.addr, OP_ECHO, d)
+                expected[link.name][node].append(flit(link.addr, node, OP_ECHO, d))
+            flits.append(f)
+        return flits
+
+    pa, pb = plan(a, b), plan(b, a)
+
+    async def burst(link, flits):
+        for f in flits:
+            await link.send(f)
+
+    ta = cocotb.start_soon(burst(a, pa))
+    tb = cocotb.start_soon(burst(b, pb))
+    await ta
+    await tb
+
+    for link in (a, b):
+        total = sum(len(v) for v in expected[link.name].values())
+        got = defaultdict(list)
+        for _ in range(total):
+            f = await link.expect()
+            got[unflit(f)[1]].append(f)   # group by src
+        for src, flits in expected[link.name].items():
+            assert got[src] == flits, f"link {link.name}, src {src}: order or content mismatch"
+        assert a.rx.empty() if link is a else b.rx.empty()
+    dut._log.info(f"stress OK: {2*N} flits in, all replies accounted for")

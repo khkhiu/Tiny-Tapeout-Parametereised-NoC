@@ -1,19 +1,23 @@
 `default_nettype none
 `timescale 1ns / 1ps
 
-/* This testbench just instantiates the module and makes some convenient wires
-   that can be driven / tested by the cocotb test.py.
-*/
-module tb ();
+/* Testbench wrapper: instantiates the design and makes signals easy to poke
+   from cocotb. Parameters are passed through so the Makefile can sweep them. */
+module tb #(
+  parameter MESH_X      = 2,
+  parameter MESH_Y      = 2,
+  parameter ADDR_W      = 3,
+  parameter FIFO_DEPTH  = 1,
+  parameter SPAD0_DEPTH = 8,
+  parameter NODE_SPAD   = 0
+) ();
 
-  // Dump the signals to a FST file. You can view it with gtkwave or surfer.
   initial begin
     $dumpfile("tb.fst");
     $dumpvars(0, tb);
     #1;
   end
 
-  // Wire up the inputs and outputs:
   reg clk;
   reg rst_n;
   reg ena;
@@ -27,23 +31,24 @@ module tb ();
   wire VGND = 1'b0;
 `endif
 
-  // Replace tt_um_vga_example with your module name:
-  tt_um_khkhiu_sap_cpu user_project (
-
-      // Include power ports for the Gate Level test:
 `ifdef GL_TEST
+  tt_um_khkhiu_noc user_project (
       .VPWR(VPWR),
       .VGND(VGND),
+`else
+  tt_um_khkhiu_noc #(
+      .MESH_X(MESH_X), .MESH_Y(MESH_Y), .ADDR_W(ADDR_W), .FIFO_DEPTH(FIFO_DEPTH),
+      .SPAD0_DEPTH(SPAD0_DEPTH), .NODE_SPAD(NODE_SPAD)
+  ) user_project (
 `endif
-
-      .ui_in  (ui_in),    // Dedicated inputs
-      .uo_out (uo_out),   // Dedicated outputs
-      .uio_in (uio_in),   // IOs: Input path
-      .uio_out(uio_out),  // IOs: Output path
-      .uio_oe (uio_oe),   // IOs: Enable path (active high: 0=input, 1=output)
-      .ena    (ena),      // enable - goes high when design is selected
-      .clk    (clk),      // clock
-      .rst_n  (rst_n)     // not reset
+      .ui_in  (ui_in),
+      .uo_out (uo_out),
+      .uio_in (uio_in),
+      .uio_out(uio_out),
+      .uio_oe (uio_oe),
+      .ena    (ena),
+      .clk    (clk),
+      .rst_n  (rst_n)
   );
 
 endmodule

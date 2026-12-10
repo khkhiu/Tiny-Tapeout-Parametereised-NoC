@@ -1,95 +1,116 @@
 /*
- * SAP style 8-bit computer for Tiny Tapeout work shop at the Artscience
- * Museum Singpaore on 26 November 2026.
- * See docs for explanation on how this works
+ * Parameterised mesh network-on-chip for Tiny Tapeout.
+ *
+ * A MESH_X x MESH_Y mesh of XY-routed routers, one on-chip node per router,
+ * and two off-chip 4-bit links (EXT_A on router 0's W port,
+ * EXT_B on the last router's E port), each with a 4-phase req/ack handshake.
+ *
+ * Flit: { dest[ADDR_W-1:0], src[ADDR_W-1:0], op[1:0], data[7:0] }
+ * With ADDR_W = 3 the flit is 16 bits, sent as 4 nibbles.
+ * Addresses: 0..NN-1 on-chip nodes, NN = EXT_A, NN+1 = EXT_B.
+ * NN + 2 must fit in ADDR_W bits (ADDR_W = 3 allows up to 6 routers).
+ *
+ * Area knobs, smallest to largest:
+ *   MESH_X, MESH_Y   topology (2x1 is the safe fallback)
+ *   FIFO_DEPTH       router input buffer depth (1 = half rate, 2 = full rate)
+ *   SPAD0_DEPTH      bytes of scratchpad at node 0
+ *   NODE_SPAD        bytes of scratchpad at every other node (0 = echo only)
  */
 
 `default_nettype none
 
-module tt_um_khkhiu_sap_cpu(
-  input  wire [7:0] ui_in,    
-  output wire [7:0] uo_out,   
-  input  wire [7:0] uio_in,   
-  output wire [7:0] uio_out,  
-  output wire [7:0] uio_oe,   
-  input  wire       ena,      
-  input  wire       clk,      
-  input  wire       rst_n     
+module tt_um_khkhiu_noc #(
+  parameter MESH_X      = 2,
+  parameter MESH_Y      = 2,
+  parameter ADDR_W      = 3,
+  parameter FIFO_DEPTH  = 1,
+  parameter SPAD0_DEPTH = 8,
+  parameter NODE_SPAD   = 0
+) (
+  input  wire [7:0] ui_in,
+  output wire [7:0] uo_out,
+  input  wire [7:0] uio_in,
+  output wire [7:0] uio_out,
+  output wire [7:0] uio_oe,
+  input  wire       ena,
+  input  wire       clk,
+  input  wire       rst_n
 );
-  
-  localparam [3:0] OP_NOP = 4'h0, OP_LDA = 4'h1, OP_ADD = 4'h2, OP_SUB = 4'h3,
-	 	   OP_STA = 4'h4, OP_LDI = 4'h5, OP_JMP = 4'h6, OP_JC = 4'h7,
-		   OP_JZ = 4'h8, OP_IN = 4'hD, OP_OUT = 4'hE, OP_HLT = 4'hF;
+  localparam NN = MESH_X * MESH_Y;
+  localparam FW = 2 * ADDR_W + 10;
 
-  localparam [1:0] S_FETCH = 2'd0, S_EXEC = 2'd1, S_WRITE = 2'd2;
+  // ---------------- pins ----------------
+  // Link A: in  data ui[3:0], req ui[4], ack back on uo[4]
+  //         out data uo[3:0], req uo[5], ack from outside on ui[5]
+  // Link B: in  data uio[3:0], req ui[6], ack back on uo[6]
+  //         out data uio[7:4], req uo[7], ack from outside on ui[7]
+  wire [3:0] a_dout, b_dout;
+  wire       a_ack_out, a_req_out, b_ack_out, b_req_out;
 
-  reg [3:0] pc;
-  reg [7:0] ir;
-  reg [7:0] a;
-  reg	    c_flag, z_flag, halted;
-  reg [1:0] state;
+  assign uo_out  = {b_req_out, b_ack_out, a_req_out, a_ack_out, a_dout};
+  assign uio_out = {b_dout, 4'b0000};
+  assign uio_oe  = 8'hF0;
 
-  wire [3:0] opcode = ir[7:4];
-  wire [3:0] operand = ir[3:0];
-  wire [7:0] mem_rd = uio_in;
+  wire _unused = &{ena, uio_in[7:4], 1'b0};
 
-  wire [8:0] sum = {1'b0, a} + {1'b0, mem_rd};
-  wire [8:0] diff = {1'b0, a} + {1'b0, ~mem_rd} + 9'd1;
+  // ---------------- links <-> mesh ----------------
+  wire          a_in_valid, a_in_ready, a_out_valid, a_out_ready;
+  wire          b_in_valid, b_in_ready, b_out_valid, b_out_ready;
+  wire [FW-1:0] a_in_flit, a_out_flit, b_in_flit, b_out_flit;
 
-  wire is_store = (opcode == OP_STA);
-  wire is_out = (opcode == OP_OUT);
-  wire in_access = (state == S_EXEC) | (state == S_WRITE);
+  noc_link_rx #(.FW(FW)) u_a_rx (
+    .clk(clk), .rst_n(rst_n),
+    .d_in(ui_in[3:0]), .req_in(ui_in[4]), .ack_out(a_ack_out),
+    .out_valid(a_in_valid), .out_ready(a_in_ready), .out_flit(a_in_flit)
+  );
+  noc_link_tx #(.FW(FW)) u_a_tx (
+    .clk(clk), .rst_n(rst_n),
+    .d_out(a_dout), .req_out(a_req_out), .ack_in(ui_in[5]),
+    .in_valid(a_out_valid), .in_ready(a_out_ready), .in_flit(a_out_flit)
+  );
+  noc_link_rx #(.FW(FW)) u_b_rx (
+    .clk(clk), .rst_n(rst_n),
+    .d_in(uio_in[3:0]), .req_in(ui_in[6]), .ack_out(b_ack_out),
+    .out_valid(b_in_valid), .out_ready(b_in_ready), .out_flit(b_in_flit)
+  );
+  noc_link_tx #(.FW(FW)) u_b_tx (
+    .clk(clk), .rst_n(rst_n),
+    .d_out(b_dout), .req_out(b_req_out), .ack_in(ui_in[7]),
+    .in_valid(b_out_valid), .in_ready(b_out_ready), .in_flit(b_out_flit)
+  );
 
+  // ---------------- mesh ----------------
+  wire [NN-1:0]    li_valid, li_ready, lo_valid, lo_ready;
+  wire [NN*FW-1:0] li_flit, lo_flit;
 
-  always @(posedge clk) begin
-    if (!rst_n) begin
-      pc     <= 4'd0;
-      ir     <= 8'd0;
-      a      <= 8'd0;
-      c_flag <= 1'b0;
-      z_flag <= 1'b0;
-      halted <= 1'b0;
-      state  <= S_FETCH;
-    end else if (!halted) begin
-      case (state)
-        S_FETCH: begin
-          ir    <= mem_rd;
-          pc    <= pc + 4'd1;
-          state <= S_EXEC;
-        end
+  noc_mesh #(
+    .MESH_X(MESH_X), .MESH_Y(MESH_Y), .ADDR_W(ADDR_W),
+    .FIFO_DEPTH(FIFO_DEPTH), .FW(FW)
+  ) u_mesh (
+    .clk(clk), .rst_n(rst_n),
+    .loc_in_valid(li_valid), .loc_in_ready(li_ready), .loc_in_flit(li_flit),
+    .loc_out_valid(lo_valid), .loc_out_ready(lo_ready), .loc_out_flit(lo_flit),
+    .a_in_valid(a_in_valid), .a_in_ready(a_in_ready), .a_in_flit(a_in_flit),
+    .a_out_valid(a_out_valid), .a_out_ready(a_out_ready), .a_out_flit(a_out_flit),
+    .b_in_valid(b_in_valid), .b_in_ready(b_in_ready), .b_in_flit(b_in_flit),
+    .b_out_valid(b_out_valid), .b_out_ready(b_out_ready), .b_out_flit(b_out_flit)
+  );
 
-        S_EXEC: begin
-          state <= (is_store | is_out) ? S_WRITE : S_FETCH;
-          case (opcode)
-            OP_LDA: a <= mem_rd;
-            OP_ADD: begin a <= sum[7:0];  c_flag <= sum[8];  z_flag <= (sum[7:0]  == 8'd0); end
-            OP_SUB: begin a <= diff[7:0]; c_flag <= diff[8]; z_flag <= (diff[7:0] == 8'd0); end
-            OP_LDI: a <= {4'd0, operand};
-            OP_JMP: pc <= operand;
-            OP_JC:  if (c_flag) pc <= operand;
-            OP_JZ:  if (z_flag) pc <= operand;
-            OP_IN:  a <= ui_in;
-            OP_HLT: halted <= 1'b1;
-            default: ;  // NOP, STA/OUT (finish in S_WRITE), unused opcodes
-          endcase
-        end
-
-        default: begin  // S_WRITE: chip drives A onto the bus
-          state <= S_FETCH;
-        end
-      endcase
+  // ---------------- on-chip nodes ----------------
+  genvar n;
+  generate
+    for (n = 0; n < NN; n = n + 1) begin : g_node
+      noc_node #(
+        .ADDR_W(ADDR_W), .ME(n), .FW(FW),
+        .SPAD_DEPTH(n == 0 ? SPAD0_DEPTH : NODE_SPAD)
+      ) u_node (
+        .clk(clk), .rst_n(rst_n),
+        // router -> node
+        .in_valid(lo_valid[n]), .in_ready(lo_ready[n]), .in_flit(lo_flit[n*FW +: FW]),
+        // node -> router
+        .out_valid(li_valid[n]), .out_ready(li_ready[n]), .out_flit(li_flit[n*FW +: FW])
+      );
     end
-  end
-  wire [3:0] addr = (state == S_FETCH) ? pc : operand;
-
-  assign uo_out  = {halted,
-                    (state == S_FETCH) & ~halted,
-                    in_access & is_out,
-                    in_access & is_store,
-                    addr};
-  assign uio_out = a;
-  assign uio_oe  = (state == S_WRITE) ? 8'hFF : 8'h00;
-
-  wire _unused = &{ena, 1'b0};
+  endgenerate
 
 endmodule
