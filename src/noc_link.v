@@ -27,6 +27,7 @@ module noc_link_rx #(
 );
   localparam NIB = (FW + 3) / 4;
   localparam CW  = (NIB > 1) ? $clog2(NIB) : 1;
+  localparam [CW-1:0] CNT_LAST = NIB - 1;
 
   reg          req_m, req_s;
   reg [NIB*4-1:0] sh;
@@ -56,7 +57,7 @@ module noc_link_rx #(
         if (req_s && !full) begin
           sh      <= {sh[NIB*4-5:0], d_in};
           ack_out <= 1'b1;
-          if (cnt == NIB - 1) begin
+          if (cnt == CNT_LAST) begin
             cnt  <= {CW{1'b0}};
             full <= 1'b1;
           end else begin
@@ -85,6 +86,7 @@ module noc_link_tx #(
 );
   localparam NIB = (FW + 3) / 4;
   localparam CW  = (NIB > 1) ? $clog2(NIB) : 1;
+  localparam [CW-1:0] CNT_LAST = NIB - 1;
   localparam S_SETUP = 2'd0, S_REQ = 2'd1, S_WAIT_HI = 2'd2, S_WAIT_LO = 2'd3;
 
   reg             ack_m, ack_s;
@@ -122,7 +124,7 @@ module noc_link_tx #(
           S_REQ:     begin req_out <= 1'b1; st <= S_WAIT_HI; end
           S_WAIT_HI: if (ack_s)  begin req_out <= 1'b0; st <= S_WAIT_LO; end
           S_WAIT_LO: if (!ack_s) begin
-                       if (cnt == NIB - 1) begin
+                       if (cnt == CNT_LAST) begin
                          busy <= 1'b0;
                        end else begin
                          cnt <= cnt + 1'b1;

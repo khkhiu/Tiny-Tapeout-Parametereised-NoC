@@ -3,13 +3,9 @@
 A parameterised mesh network-on-chip. `MESH_X` x `MESH_Y` routers are laid out in a grid, each with one small on-chip node, and two off-chip links connect it to the outside world (an FPGA, a microcontroller, or another chip).
 
 ```
- EXT_A
-   |
-  [R0]--[R1]       (default 2x2)
-   |      |
-  [R2]--[R3]
-          |
-        EXT_B
+EXT_A --[R0]--[R1]--[R2]-- EXT_B      (default 3x1)
+         |     |     |
+        N0    N1    N2
 ```
 
 ### Packets
@@ -36,7 +32,7 @@ Routers use XY routing (first along x, then along y), which cannot deadlock on a
 | 2 | READ | reply to source with mem[ptr], ptr++ |
 | 3 | ECHO | reply to source with the same data |
 
-Node 0 has a `SPAD0_DEPTH`-byte scratchpad. The other nodes have `NODE_SPAD` bytes each (0 by default, which makes them echo-only).
+Node 0 has a `SPAD0_DEPTH`-byte scratchpad (4 by default). The other nodes have `NODE_SPAD` bytes each (0 by default, which makes them echo-only).
 
 ### Off-chip links
 

@@ -14,9 +14,9 @@ from cocotb.clock import Clock
 from cocotb.queue import Queue
 from cocotb.triggers import ClockCycles, RisingEdge
 
-MESH_X = int(os.environ.get("MESH_X", 2))
-MESH_Y = int(os.environ.get("MESH_Y", 2))
-SPAD0_DEPTH = int(os.environ.get("SPAD0_DEPTH", 8))
+MESH_X = int(os.environ.get("MESH_X", 3))
+MESH_Y = int(os.environ.get("MESH_Y", 1))
+SPAD0_DEPTH = int(os.environ.get("SPAD0_DEPTH", 4))
 NODE_SPAD = int(os.environ.get("NODE_SPAD", 0))
 ADDR_W = int(os.environ.get("ADDR_W", 3))
 NN = MESH_X * MESH_Y

@@ -5,6 +5,7 @@
 // Every other edge port is tied off (never valid, always ready).
 
 `default_nettype none
+/* verilator lint_off UNUSEDSIGNAL */
 
 module noc_mesh #(
   parameter MESH_X     = 2,

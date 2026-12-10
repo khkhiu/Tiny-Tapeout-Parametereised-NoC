@@ -11,6 +11,7 @@
 // waits to send it, so ready never depends combinationally on the network.
 
 `default_nettype none
+/* verilator lint_off UNUSEDSIGNAL */
 
 module noc_node #(
   parameter ADDR_W     = 3,
@@ -50,7 +51,8 @@ module noc_node #(
     if (SPAD_DEPTH > 0) begin : g_spad
       reg [7:0]    mem [0:SPAD_DEPTH-1];
       reg [AW-1:0] ptr;
-      wire [AW-1:0] ptr_next = (ptr == SPAD_DEPTH - 1) ? {AW{1'b0}} : ptr + 1'b1;
+      localparam [AW-1:0] PTR_LAST = SPAD_DEPTH - 1;
+      wire [AW-1:0] ptr_next = (ptr == PTR_LAST) ? {AW{1'b0}} : ptr + 1'b1;
 
       assign rd_data = mem[ptr];
 

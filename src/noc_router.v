@@ -19,6 +19,8 @@
 // never sends anything there, and synthesis removes their buffers.
 
 `default_nettype none
+/* verilator lint_off UNUSEDSIGNAL */
+/* verilator lint_off UNUSEDPARAM */
 
 module noc_router #(
   parameter MESH_X     = 2,
@@ -59,10 +61,27 @@ module noc_router #(
     1'b1                                  // L
   };
 
+  // Ports whose upstream already holds its flit in a register (the local
+  // node's reply register, the link receiver's shift register) skip the
+  // input FIFO: valid/flit come straight in and in_ready is the pop.
+  // Still no combinational loop: pop depends only on downstream ready,
+  // which is always a register.
+  localparam [4:0] BYP = {
+    (X == 0 && Y == 0),                   // W  (EXT_A)
+    1'b0,                                 // S
+    LAST,                                 // E  (EXT_B)
+    1'b0,                                 // N
+    1'b1                                  // L
+  };
+
   genvar i;
   generate
     for (i = 0; i < 5; i = i + 1) begin : g_in
-      if (HAS[i]) begin : g_buf
+      if (HAS[i] && BYP[i]) begin : g_byp
+        assign buf_valid[i] = in_valid[i];
+        assign buf_flit[i]  = in_flit[i*FW +: FW];
+        assign in_ready[i]  = buf_pop[i];
+      end else if (HAS[i]) begin : g_buf
         noc_fifo #(.W(FW), .DEPTH(FIFO_DEPTH)) u_fifo (
           .clk(clk), .rst_n(rst_n),
           .in_valid (in_valid[i]),
@@ -140,8 +159,19 @@ module noc_router #(
       wire [4:0]    g     = pick & (~pick + 5'd1);   // lowest set bit
       wire [FW-1:0] mux_c [0:5];   // AND-OR chain
 
+      // XY routing never U-turns, and never turns from a Y port (N/S) onto
+      // an X port (E/W) unless that X port is an EXT link. Marking those
+      // paths illegal lets synthesis drop them from the crossbar.
       for (i = 0; i < 5; i = i + 1) begin : g_req
-        assign req[i] = buf_valid[i] & (sel[i] == o);
+        localparam I_Y   = (i == P_N) || (i == P_S);
+        localparam O_X   = (o == P_E) || (o == P_W);
+        localparam O_EXT = (o == P_W && X == 0 && Y == 0) || (o == P_E && LAST);
+        localparam LEGAL = !((i == o) && (i != P_L)) && !(I_Y && O_X && !O_EXT);
+        if (LEGAL) begin : g_ok
+          assign req[i] = buf_valid[i] & (sel[i] == o);
+        end else begin : g_no
+          assign req[i] = 1'b0;
+        end
       end
 
       assign mux_c[0] = {FW{1'b0}};

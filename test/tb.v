@@ -4,11 +4,11 @@
 /* Testbench wrapper: instantiates the design and makes signals easy to poke
    from cocotb. Parameters are passed through so the Makefile can sweep them. */
 module tb #(
-  parameter MESH_X      = 2,
-  parameter MESH_Y      = 2,
+  parameter MESH_X      = 3,
+  parameter MESH_Y      = 1,
   parameter ADDR_W      = 3,
   parameter FIFO_DEPTH  = 1,
-  parameter SPAD0_DEPTH = 8,
+  parameter SPAD0_DEPTH = 4,
   parameter NODE_SPAD   = 0
 ) ();
 

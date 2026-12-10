@@ -20,11 +20,13 @@
 `default_nettype none
 
 module tt_um_khkhiu_noc #(
-  parameter MESH_X      = 2,
-  parameter MESH_Y      = 2,
+  // Keep these in step with the defaults in test/Makefile.
+  // Fallback if 3x1 does not fit: MESH_X=2, MESH_Y=1, ADDR_W=2, SPAD0_DEPTH=8.
+  parameter MESH_X      = 3,
+  parameter MESH_Y      = 1,
   parameter ADDR_W      = 3,
   parameter FIFO_DEPTH  = 1,
-  parameter SPAD0_DEPTH = 8,
+  parameter SPAD0_DEPTH = 4,
   parameter NODE_SPAD   = 0
 ) (
   input  wire [7:0] ui_in,
