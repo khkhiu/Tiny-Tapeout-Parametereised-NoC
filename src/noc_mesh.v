@@ -1,140 +1,66 @@
-// MESH_X x MESH_Y mesh of noc_router.
-// Exposes each router's local port, plus two external ports:
-//   EXT_A = W port of router (0, 0)
-//   EXT_B = E port of router (MESH_X-1, MESH_Y-1)
-// Every other edge port is tied off (never valid, always ready).
+// MESH_X x MESH_Y grid of routers. Exposes every local port, plus
+// EXT_A (W of router 0) and EXT_B (E of the last router).
+// Other edge ports are tied off: never valid, always ready.
 
 `default_nettype none
 /* verilator lint_off UNUSEDSIGNAL */
 
 module noc_mesh #(
-  parameter MESH_X     = 2,
-  parameter MESH_Y     = 2,
-  parameter ADDR_W     = 3,
-  parameter FIFO_DEPTH = 1,
-  parameter FW         = 2 * ADDR_W + 10,
-  parameter NN         = MESH_X * MESH_Y
+  parameter MESH_X = 2, MESH_Y = 2, ADDR_W = 3, FIFO_DEPTH = 1,
+            FW = 2*ADDR_W + 10, NN = MESH_X * MESH_Y
 ) (
-  input  wire            clk,
-  input  wire            rst_n,
-  // local ports, one per router (node n uses bit n / slice n)
-  input  wire [NN-1:0]    loc_in_valid,
-  output wire [NN-1:0]    loc_in_ready,
+  input  wire             clk, rst_n,
+  input  wire [NN-1:0]    loc_in_valid,  output wire [NN-1:0] loc_in_ready,
   input  wire [NN*FW-1:0] loc_in_flit,
-  output wire [NN-1:0]    loc_out_valid,
-  input  wire [NN-1:0]    loc_out_ready,
+  output wire [NN-1:0]    loc_out_valid, input  wire [NN-1:0] loc_out_ready,
   output wire [NN*FW-1:0] loc_out_flit,
-  // EXT_A
-  input  wire            a_in_valid,
-  output wire            a_in_ready,
-  input  wire [FW-1:0]   a_in_flit,
-  output wire            a_out_valid,
-  input  wire            a_out_ready,
-  output wire [FW-1:0]   a_out_flit,
-  // EXT_B
-  input  wire            b_in_valid,
-  output wire            b_in_ready,
-  input  wire [FW-1:0]   b_in_flit,
-  output wire            b_out_valid,
-  input  wire            b_out_ready,
-  output wire [FW-1:0]   b_out_flit
+  input  wire a_in_valid,  output wire a_in_ready,  input  wire [FW-1:0] a_in_flit,
+  output wire a_out_valid, input  wire a_out_ready, output wire [FW-1:0] a_out_flit,
+  input  wire b_in_valid,  output wire b_in_ready,  input  wire [FW-1:0] b_in_flit,
+  output wire b_out_valid, input  wire b_out_ready, output wire [FW-1:0] b_out_flit
 );
   localparam P_L = 0, P_N = 1, P_E = 2, P_S = 3, P_W = 4;
+  localparam EA = 0*5 + P_W, EB = (NN-1)*5 + P_E;   // port indices of the EXT links
 
-  // Per-router, per-port signals, flattened: index (n*5 + p)
-  wire [NN*5-1:0]    r_in_valid, r_in_ready, r_out_valid, r_out_ready;
-  wire [NN*5*FW-1:0] r_in_flit, r_out_flit;
+  // Port k = router*5 + port, flattened.
+  wire [NN*5-1:0]    in_v, in_r, out_v, out_r;
+  wire [NN*5*FW-1:0] in_f, out_f;
 
-  genvar x, y;
+  genvar n, p;
   generate
-    for (y = 0; y < MESH_Y; y = y + 1) begin : g_y
-      for (x = 0; x < MESH_X; x = x + 1) begin : g_x
-        localparam N  = y * MESH_X + x;
-        localparam NE = N + 1;        // neighbour to the East
-        localparam NW = N - 1;        // West
-        localparam NS = N + MESH_X;   // South
-        localparam NNb = N - MESH_X;  // North
+    for (n = 0; n < NN; n = n + 1) begin : g_r
+      noc_router #(.MESH_X(MESH_X), .MESH_Y(MESH_Y), .X(n % MESH_X), .Y(n / MESH_X),
+                   .ADDR_W(ADDR_W), .FIFO_DEPTH(FIFO_DEPTH), .FW(FW)) u_r (
+        .clk(clk), .rst_n(rst_n),
+        .in_valid (in_v [n*5 +: 5]), .in_ready (in_r [n*5 +: 5]), .in_flit (in_f [n*5*FW +: 5*FW]),
+        .out_valid(out_v[n*5 +: 5]), .out_ready(out_r[n*5 +: 5]), .out_flit(out_f[n*5*FW +: 5*FW]));
 
-        noc_router #(
-          .MESH_X(MESH_X), .MESH_Y(MESH_Y), .X(x), .Y(y),
-          .ADDR_W(ADDR_W), .FIFO_DEPTH(FIFO_DEPTH), .FW(FW)
-        ) u_r (
-          .clk(clk), .rst_n(rst_n),
-          .in_valid (r_in_valid [N*5 +: 5]),
-          .in_ready (r_in_ready [N*5 +: 5]),
-          .in_flit  (r_in_flit  [N*5*FW +: 5*FW]),
-          .out_valid(r_out_valid[N*5 +: 5]),
-          .out_ready(r_out_ready[N*5 +: 5]),
-          .out_flit (r_out_flit [N*5*FW +: 5*FW])
-        );
+      assign in_v[n*5]                 = loc_in_valid[n];
+      assign in_f[n*5*FW +: FW]        = loc_in_flit[n*FW +: FW];
+      assign loc_in_ready[n]           = in_r[n*5];
+      assign loc_out_valid[n]          = out_v[n*5];
+      assign loc_out_flit[n*FW +: FW]  = out_f[n*5*FW +: FW];
+      assign out_r[n*5]                = loc_out_ready[n];
 
-        // ---- local port ----
-        assign r_in_valid[N*5+P_L]                = loc_in_valid[N];
-        assign r_in_flit [(N*5+P_L)*FW +: FW]     = loc_in_flit[N*FW +: FW];
-        assign loc_in_ready[N]                    = r_in_ready[N*5+P_L];
-        assign loc_out_valid[N]                   = r_out_valid[N*5+P_L];
-        assign loc_out_flit[N*FW +: FW]           = r_out_flit[(N*5+P_L)*FW +: FW];
-        assign r_out_ready[N*5+P_L]               = loc_out_ready[N];
-
-        // ---- East side: input comes from the East neighbour's W output ----
-        if (x < MESH_X - 1) begin : g_e
-          assign r_in_valid[N*5+P_E]            = r_out_valid[NE*5+P_W];
-          assign r_in_flit [(N*5+P_E)*FW +: FW] = r_out_flit[(NE*5+P_W)*FW +: FW];
-          assign r_out_ready[N*5+P_E]           = r_in_ready[NE*5+P_W];
-        end else if (N == NN - 1) begin : g_eb
-          assign r_in_valid[N*5+P_E]            = b_in_valid;
-          assign r_in_flit [(N*5+P_E)*FW +: FW] = b_in_flit;
-          assign b_in_ready                     = r_in_ready[N*5+P_E];
-          assign b_out_valid                    = r_out_valid[N*5+P_E];
-          assign b_out_flit                     = r_out_flit[(N*5+P_E)*FW +: FW];
-          assign r_out_ready[N*5+P_E]           = b_out_ready;
-        end else begin : g_e0
-          assign r_in_valid[N*5+P_E]            = 1'b0;
-          assign r_in_flit [(N*5+P_E)*FW +: FW] = {FW{1'b0}};
-          assign r_out_ready[N*5+P_E]           = 1'b1;
-        end
-
-        // ---- West side ----
-        if (x > 0) begin : g_w
-          assign r_in_valid[N*5+P_W]            = r_out_valid[NW*5+P_E];
-          assign r_in_flit [(N*5+P_W)*FW +: FW] = r_out_flit[(NW*5+P_E)*FW +: FW];
-          assign r_out_ready[N*5+P_W]           = r_in_ready[NW*5+P_E];
-        end else if (N == 0) begin : g_wa
-          assign r_in_valid[N*5+P_W]            = a_in_valid;
-          assign r_in_flit [(N*5+P_W)*FW +: FW] = a_in_flit;
-          assign a_in_ready                     = r_in_ready[N*5+P_W];
-          assign a_out_valid                    = r_out_valid[N*5+P_W];
-          assign a_out_flit                     = r_out_flit[(N*5+P_W)*FW +: FW];
-          assign r_out_ready[N*5+P_W]           = a_out_ready;
-        end else begin : g_w0
-          assign r_in_valid[N*5+P_W]            = 1'b0;
-          assign r_in_flit [(N*5+P_W)*FW +: FW] = {FW{1'b0}};
-          assign r_out_ready[N*5+P_W]           = 1'b1;
-        end
-
-        // ---- South side ----
-        if (y < MESH_Y - 1) begin : g_s
-          assign r_in_valid[N*5+P_S]            = r_out_valid[NS*5+P_N];
-          assign r_in_flit [(N*5+P_S)*FW +: FW] = r_out_flit[(NS*5+P_N)*FW +: FW];
-          assign r_out_ready[N*5+P_S]           = r_in_ready[NS*5+P_N];
-        end else begin : g_s0
-          assign r_in_valid[N*5+P_S]            = 1'b0;
-          assign r_in_flit [(N*5+P_S)*FW +: FW] = {FW{1'b0}};
-          assign r_out_ready[N*5+P_S]           = 1'b1;
-        end
-
-        // ---- North side ----
-        if (y > 0) begin : g_n
-          assign r_in_valid[N*5+P_N]            = r_out_valid[NNb*5+P_S];
-          assign r_in_flit [(N*5+P_N)*FW +: FW] = r_out_flit[(NNb*5+P_S)*FW +: FW];
-          assign r_out_ready[N*5+P_N]           = r_in_ready[NNb*5+P_S];
-        end else begin : g_n0
-          assign r_in_valid[N*5+P_N]            = 1'b0;
-          assign r_in_flit [(N*5+P_N)*FW +: FW] = {FW{1'b0}};
-          assign r_out_ready[N*5+P_N]           = 1'b1;
+      for (p = P_N; p <= P_W; p = p + 1) begin : g_p
+        localparam X = n % MESH_X, Y = n / MESH_X, K = n*5 + p;
+        localparam HAS_NB = p == P_N ? Y > 0 : p == P_E ? X < MESH_X-1 :
+                            p == P_S ? Y < MESH_Y-1 : X > 0;
+        localparam NB  = p == P_N ? n - MESH_X : p == P_E ? n + 1 : p == P_S ? n + MESH_X : n - 1;
+        localparam OPP = p == P_N ? P_S : p == P_E ? P_W : p == P_S ? P_N : P_E;
+        localparam J   = NB*5 + OPP;   // the neighbour's port facing this one
+        if (HAS_NB) begin : g_link
+          assign in_v[K] = out_v[J], in_f[K*FW +: FW] = out_f[J*FW +: FW], out_r[K] = in_r[J];
+        end else if (K == EA) begin : g_a
+          assign in_v[K] = a_in_valid, in_f[K*FW +: FW] = a_in_flit, out_r[K] = a_out_ready;
+          assign a_in_ready = in_r[K], a_out_valid = out_v[K], a_out_flit = out_f[K*FW +: FW];
+        end else if (K == EB) begin : g_b
+          assign in_v[K] = b_in_valid, in_f[K*FW +: FW] = b_in_flit, out_r[K] = b_out_ready;
+          assign b_in_ready = in_r[K], b_out_valid = out_v[K], b_out_flit = out_f[K*FW +: FW];
+        end else begin : g_off
+          assign in_v[K] = 1'b0, in_f[K*FW +: FW] = 0, out_r[K] = 1'b1;
         end
       end
     end
   endgenerate
-
 endmodule
