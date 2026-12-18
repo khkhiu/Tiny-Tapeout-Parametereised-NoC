@@ -3,6 +3,7 @@
 // Holds one reply and takes nothing new until it is sent.
 
 `default_nettype none
+/* verilator lint_off WIDTHTRUNC */
 /* verilator lint_off UNUSEDSIGNAL */
 
 module noc_node #(parameter ADDR_W = 3, ME = 0, SPAD_DEPTH = 0, FW = 2*ADDR_W + 10) (

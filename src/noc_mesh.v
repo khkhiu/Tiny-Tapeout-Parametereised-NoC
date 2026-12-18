@@ -19,7 +19,7 @@ module noc_mesh #(
   input  wire b_in_valid,  output wire b_in_ready,  input  wire [FW-1:0] b_in_flit,
   output wire b_out_valid, input  wire b_out_ready, output wire [FW-1:0] b_out_flit
 );
-  localparam P_L = 0, P_N = 1, P_E = 2, P_S = 3, P_W = 4;
+  localparam P_N = 1, P_E = 2, P_S = 3, P_W = 4;   // port 0 is L
   localparam EA = 0*5 + P_W, EB = (NN-1)*5 + P_E;   // port indices of the EXT links
 
   // Port k = router*5 + port, flattened.

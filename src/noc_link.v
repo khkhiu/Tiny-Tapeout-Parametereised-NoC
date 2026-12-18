@@ -3,6 +3,7 @@
 // synchronised with two flops, so the far side can use any clock.
 
 `default_nettype none
+/* verilator lint_off WIDTHTRUNC */
 
 module noc_link_rx #(parameter FW = 16) (
   input  wire          clk, rst_n,

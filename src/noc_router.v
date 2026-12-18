@@ -6,6 +6,9 @@
 `default_nettype none
 /* verilator lint_off UNUSEDSIGNAL */
 /* verilator lint_off UNUSEDPARAM */
+// UNOPTFLAT: the linter sees req/grant loops at whole-vector level; no bit loops
+// (Yosys "check -assert" passes), so this warning is a false positive.
+/* verilator lint_off UNOPTFLAT */
 
 module noc_router #(
   parameter MESH_X = 2, MESH_Y = 2, X = 0, Y = 0,
@@ -33,22 +36,15 @@ module noc_router #(
   wire [2:0]    sel [0:4];
   wire [4:0]    grant [0:4];   // grant[o][i]: output o takes input i
 
-  // XY route, called only with constants: folds into a dest -> port table.
-  function [2:0] route(input integer dest);
-    integer tx, ty;
-    begin
-      tx = dest < NN ? dest % MESH_X : dest == NN ? 0 : MESH_X - 1;
-      ty = dest < NN ? dest / MESH_X : dest == NN ? 0 : MESH_Y - 1;
-      route = tx > X ? P_E : tx < X ? P_W : ty > Y ? P_S : ty < Y ? P_N :
-              dest == NN ? P_W : dest > NN ? P_E : P_L;
-    end
-  endfunction
-
-  wire [2:0] dir_tab [0:(1<<ADDR_W)-1];
+  wire [2:0] dir_tab [0:(1<<ADDR_W)-1];   // dest -> output port, all constants
   genvar i, o, d;
   generate
     for (d = 0; d < (1<<ADDR_W); d = d + 1) begin : g_tab
-      assign dir_tab[d] = route(d);
+      localparam TX = d < NN ? d % MESH_X : d == NN ? 0 : MESH_X - 1;
+      localparam TY = d < NN ? d / MESH_X : d == NN ? 0 : MESH_Y - 1;
+      localparam [2:0] DIR = TX > X ? P_E : TX < X ? P_W : TY > Y ? P_S : TY < Y ? P_N :
+                             d == NN ? P_W : d > NN ? P_E : P_L;
+      assign dir_tab[d] = DIR;
     end
 
     for (i = 0; i < 5; i = i + 1) begin : g_in
